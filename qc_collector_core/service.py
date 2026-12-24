@@ -3,14 +3,21 @@ import datetime
 import logging
 import os
 import signal
+import sys
 import threading
+import time
 
 from typing import Callable, Iterable, Optional
+
+import qc_collector_core.requests as requests
 
 from qc_collector_core.jsonl_logging import configure_logging
 from qc_collector_core.model import Config, SequencingRun
 
 LOG_LEVELS = ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
+
+# How often to check for requests while waiting for the next scan
+REQUEST_POLL_SECONDS = 3
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +43,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument('--log-file', help='Append logs to this file, rotated daily at midnight (default: log to stderr)')
     parser.add_argument('--log-retention-days', type=_non_negative_int, default=90, help='Number of rotated log files to keep. 0 keeps all of them (default: 90)')
     parser.add_argument('--once', action='store_true', help='Run a single scan, then exit (status 1 if the scan failed)')
+
+    group = parser.add_argument_group('requests', 'Ask the collector to do something with data that has already been collected, then exit')
+    actions = group.add_mutually_exclusive_group()
+    actions.add_argument('--recollect', nargs='+', metavar='SEQUENCING_RUN_ID', help='Replace the data for these sequencing runs, by collecting them again. This also undoes --delete')
+    actions.add_argument('--delete', nargs='+', metavar='SEQUENCING_RUN_ID', help="Delete the data for these sequencing runs, and don't collect them again")
+    group.add_argument('--reason', help='Reason for the request, for the log')
+    group.add_argument('--yes', action='store_true', help="Don't ask for confirmation before deleting")
 
 
 def install_signal_handlers() -> threading.Event:
@@ -83,13 +97,17 @@ class Collector:
     The scan loop, and the tool-specific functions that it calls. Use `run`, which
     also sets up logging and signal handling, rather than using this directly.
     """
-    def __init__(self, config_path: str, load_config, scan, collect_outputs, before_collect=None, after_collect=None):
+    def __init__(self, config_path: str, load_config, scan, collect_outputs, before_collect=None, after_collect=None, data_functions=None):
         self.config_path = config_path
         self.load_config = load_config
         self.scan = scan
         self.collect_outputs = collect_outputs
         self.before_collect = before_collect
         self.after_collect = after_collect
+        # If it's None, then requests aren't supported.
+        self.data_functions: Optional[requests.DataFunctions] = data_functions
+        # Requests that failed or have to wait. They're tried again at the next scan.
+        self.deferred_requests: set[requests.Request] = set()
         self.stop = threading.Event()
         self.config: Optional[Config] = None
 
@@ -105,6 +123,67 @@ class Collector:
         else:
             log.debug({"event_type": "config_loaded", "config_file": os.path.abspath(self.config_path)})
 
+    def handle_requests(self, actions: Iterable[requests.Action] = tuple(requests.Action)) -> None:
+        """
+        Handle requests to collect a sequencing run again, or delete its data. A failure
+        is logged, so that it doesn't stop anything else from being collected.
+        """
+        if self.data_functions is None:
+            return
+
+        for request in requests.find_requests(self.config):
+            if request.action not in actions or request in self.deferred_requests:
+                continue
+            try:
+                handled = requests.handle_request(self.config, request, self.data_functions)
+            except Exception:
+                log.exception({
+                    "event_type": "handle_request_failed",
+                    "sequencing_run_id": request.sequencing_run_id,
+                    "action": request.action,
+                })
+                handled = False
+            if not handled:
+                self.deferred_requests.add(request)
+
+    def has_new_requests(self) -> bool:
+        """
+        Check whether there are any requests that we haven't tried to handle yet.
+        """
+        try:
+            return any(
+                request not in self.deferred_requests
+                # Delete requests are kept, so check whether there's still anything to delete.
+                and (request.action != requests.Action.delete
+                     or requests.existing_output_paths(self.config, request.sequencing_run_id, self.data_functions))
+                for request in requests.find_requests(self.config))
+        except Exception:
+            # Eg. the output dir is temporarily unavailable. If it's still a problem at the next scan, it's logged then.
+            return False
+
+    def wait_for_next_scan(self) -> bool:
+        """
+        Wait until it's time for the next scan, or until there's a request to handle.
+
+        :return: Whether a shutdown was requested.
+        """
+        scan_interval_seconds = self.config.scan_interval_seconds
+        if self.data_functions is None:
+            return self.stop.wait(scan_interval_seconds)
+
+        next_scan_time = time.monotonic() + scan_interval_seconds
+        while (remaining_seconds := next_scan_time - time.monotonic()) > 0:
+            if self.has_new_requests():
+                log.info({"event_type": "request_received"})
+                break
+            if self.stop.wait(min(remaining_seconds, REQUEST_POLL_SECONDS)):
+                return True
+
+        return self.stop.is_set()
+
+    def is_deleted(self, sequencing_run_id: str) -> bool:
+        return self.data_functions is not None and requests.is_deleted(self.config, sequencing_run_id)
+
     def collect_sequencing_run(self, sequencing_run: SequencingRun) -> None:
         """
         Collect outputs for one sequencing run. A failure is logged, so that it
@@ -116,6 +195,9 @@ class Collector:
         self.reload_config()
         if sequencing_run_id in self.config.excluded_sequencing_runs:
             log.info({"event_type": "sequencing_run_excluded_during_scan", "sequencing_run_id": sequencing_run_id})
+            return
+        if self.is_deleted(sequencing_run_id):
+            log.info({"event_type": "sequencing_run_deleted_during_scan", "sequencing_run_id": sequencing_run_id})
             return
 
         try:
@@ -135,7 +217,13 @@ class Collector:
         scan_start_timestamp = datetime.datetime.now()
         log.info({"event_type": "scan_start"})
 
-        sequencing_runs = [sequencing_run for sequencing_run in self.scan(self.config) if sequencing_run is not None]
+        self.deferred_requests.clear()
+        self.handle_requests()
+
+        sequencing_runs = [
+            sequencing_run for sequencing_run in self.scan(self.config)
+            if sequencing_run is not None and not self.is_deleted(sequencing_run.sequencing_run_id)
+        ]
 
         if self.before_collect is not None:
             self.before_collect(self.config, sequencing_runs)
@@ -146,6 +234,8 @@ class Collector:
                 interrupted = True
                 break
             self.collect_sequencing_run(sequencing_run)
+            # Only the ones to delete. We've already found what to collect in this scan.
+            self.handle_requests([requests.Action.delete])
 
         if self.after_collect is not None:
             self.after_collect(self.config, sequencing_runs)
@@ -189,8 +279,8 @@ class Collector:
             next_scan_timestamp = datetime.datetime.now() + datetime.timedelta(seconds=scan_interval_seconds)
             log.info({"event_type": "waiting_for_next_scan", "timestamp_next_scan": next_scan_timestamp.isoformat()})
 
-            # Returns early (True) if a shutdown is requested while we're waiting.
-            if self.stop.wait(scan_interval_seconds):
+            # Returns early if a shutdown is requested while we're waiting (True), or there's a request to handle (False).
+            if self.wait_for_next_scan():
                 break
             self.reload_config()
 
@@ -207,10 +297,15 @@ def run(
     collect_outputs: Callable[[Config, SequencingRun], None],
     before_collect: Optional[Callable[[Config, list[SequencingRun]], None]] = None,
     after_collect: Optional[Callable[[Config, list[SequencingRun]], None]] = None,
+    output_paths: Optional[Callable[[Config, str], Iterable[os.PathLike]]] = None,
+    can_collect: Callable[[Config, str], bool] = requests.is_analysis_directory_present,
+    after_delete: Optional[Callable[[Config], None]] = None,
 ) -> int:
     """
     Run a collector: scan for sequencing runs that are ready, and collect the
     outputs of each one, repeatedly, until a shutdown is requested by SIGINT or SIGTERM.
+
+    If the arguments include a request (`--recollect` or `--delete`), then just make the request.
 
     :param args: Parsed command-line arguments, including the ones added by `add_arguments`.
     :type args: argparse.Namespace
@@ -224,12 +319,34 @@ def run(
     :type before_collect: Optional[Callable[[Config, list[SequencingRun]], None]]
     :param after_collect: Like `before_collect`, but called after all outputs have been collected, or when a shutdown is requested partway through.
     :type after_collect: Optional[Callable[[Config, list[SequencingRun]], None]]
+    :param output_paths: Get the paths to all of the files and directories that may have been collected for a sequencing run, given the config and the sequencing run ID. Each must be specific to that sequencing run. Needed to support requests.
+    :type output_paths: Optional[Callable[[Config, str], Iterable[os.PathLike]]]
+    :param can_collect: Check whether a sequencing run's analysis is ready to collect, given the config and the sequencing run ID. Its existing data is kept until then. By default, it's ready if there's an analysis directory.
+    :type can_collect: Callable[[Config, str], bool]
+    :param after_delete: Called after deleting a sequencing run's data, with the config. Eg. to update the list of sequencing runs.
+    :type after_delete: Optional[Callable[[Config], None]]
     :return: Exit status.
     :rtype: int
     """
+    data_functions = None
+    if output_paths is not None:
+        data_functions = requests.DataFunctions(output_paths=output_paths, can_collect=can_collect, after_delete=after_delete)
+
+    if args.recollect or args.delete:
+        if data_functions is None:
+            print("Error: this collector doesn't support --recollect or --delete", file=sys.stderr)
+            return 1
+        action = requests.Action.recollect if args.recollect else requests.Action.delete
+        try:
+            config = load_config(args.config)
+        except Exception as e:
+            print(f"Error: couldn't load the config: {e}", file=sys.stderr)
+            return 1
+        return requests.make_requests(config, action, args.recollect or args.delete, data_functions, args.reason, args.yes)
+
     configure_logging(getattr(logging, args.log_level), args.log_file, args.log_retention_days)
 
-    collector = Collector(args.config, load_config, scan, collect_outputs, before_collect, after_collect)
+    collector = Collector(args.config, load_config, scan, collect_outputs, before_collect, after_collect, data_functions)
     collector.stop = install_signal_handlers()
 
     try:

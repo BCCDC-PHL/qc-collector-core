@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qc-collector-core"
-version = "0.2.1"
+version = "0.3.0"
 description = "Shared code for BCCDC-PHL's QC collector services"
 readme = "README.md"
 requires-python = ">=3.12"
