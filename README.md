@@ -12,10 +12,10 @@ Each collector supplies its own functions for finding analysis directories and c
 Add it to the collector's dependencies, pinned to a release tag, so that changes only reach a collector when it's upgraded:
 
 ```
-qc-collector-core @ git+https://github.com/BCCDC-PHL/qc-collector-core@v0.1.0
+qc-collector-core @ git+https://github.com/BCCDC-PHL/qc-collector-core@v0.1.1
 ```
 
-Python 3.9 or later is required.
+Python 3.12 or later is required.
 
 # Usage
 
