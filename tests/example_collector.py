@@ -1,45 +1,55 @@
 """
 A minimal collector, run as a separate process by test_service.py.
 
-The config lists the runs to 'collect'. Run IDs starting with 'bad' fail, and ones
+The config lists the sequencing runs to 'collect'. IDs starting with 'bad' fail, and ones
 starting with 'slow' take a while.
 """
 import argparse
 import logging
-import os
 import sys
 import time
+
+from dataclasses import dataclass
 
 import qc_collector_core
 
 
+@dataclass(kw_only=True)
+class Config(qc_collector_core.Config):
+    sequencing_runs: list[str]
+
+
 def load_config(path):
-    return qc_collector_core.load_config(path, required_keys=['runs', 'output_dir'])
+    return qc_collector_core.load_config(path, Config)
 
 
 def scan(config):
-    for run_id in config['runs']:
-        yield {'path': os.path.join('/analysis', run_id)} if run_id != 'skipped' else None
+    for sequencing_run_id in config.sequencing_runs:
+        if sequencing_run_id == 'skipped':
+            yield None
+        else:
+            yield qc_collector_core.SequencingRun(
+                sequencing_run_id, config.analysis_by_run_dir / sequencing_run_id, qc_collector_core.InstrumentType.miseq)
 
 
-def write_runs(name):
-    def write(config, analysis_dirs):
-        runs = [os.path.basename(analysis_dir['path']) for analysis_dir in analysis_dirs]
-        qc_collector_core.write_json_atomic(os.path.join(config['output_dir'], name), runs)
+def write_sequencing_runs(name):
+    def write(config, sequencing_runs):
+        sequencing_run_ids = [sequencing_run.sequencing_run_id for sequencing_run in sequencing_runs]
+        qc_collector_core.write_json_atomic(config.output_dir / name, sequencing_run_ids)
     return write
 
 
-def collect_outputs(config, analysis_dir):
-    run_id = os.path.basename(analysis_dir['path'])
-    if run_id.startswith('bad'):
-        raise ValueError(run_id)
-    if run_id.startswith('slow'):
+def collect_outputs(config, sequencing_run):
+    sequencing_run_id = sequencing_run.sequencing_run_id
+    if sequencing_run_id.startswith('bad'):
+        raise ValueError(sequencing_run_id)
+    if sequencing_run_id.startswith('slow'):
         logging.info({"event_type": "slow_run_started"})
         time.sleep(1)
-    if run_id.startswith('excludes-next'):
-        with open(config['excluded_runs_list'], 'w') as f:
+    if sequencing_run_id.startswith('excludes-next'):
+        with open(config.excluded_runs_list, 'w') as f:
             f.write('next')
-    qc_collector_core.write_json_atomic(os.path.join(config['output_dir'], run_id + '.json'), [])
+    qc_collector_core.write_json_atomic(config.output_dir / f'{sequencing_run_id}.json', [])
 
 
 if __name__ == '__main__':
@@ -50,6 +60,6 @@ if __name__ == '__main__':
         load_config=load_config,
         scan=scan,
         collect_outputs=collect_outputs,
-        before_collect=write_runs('before.json'),
-        after_collect=write_runs('after.json'),
+        before_collect=write_sequencing_runs('before.json'),
+        after_collect=write_sequencing_runs('after.json'),
     ))

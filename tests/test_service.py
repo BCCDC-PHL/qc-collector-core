@@ -1,5 +1,4 @@
 import json
-import logging
 import os
 import signal
 import subprocess
@@ -7,21 +6,8 @@ import sys
 import tempfile
 import unittest
 
-from qc_collector_core.service import get_scan_interval_seconds
-
 EXAMPLE_COLLECTOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'example_collector.py')
 ROOT_DIR = os.path.dirname(os.path.dirname(EXAMPLE_COLLECTOR))
-
-
-class TestScanInterval(unittest.TestCase):
-    def test_scan_interval(self):
-        logging.disable(logging.CRITICAL)
-        self.addCleanup(logging.disable, logging.NOTSET)
-        self.assertEqual(10.0, get_scan_interval_seconds({'scan_interval_seconds': '10'}))
-        self.assertEqual(3600.0, get_scan_interval_seconds({}))
-        for value in [0, -1, 'nan', 'inf', 1e12, 10 ** 400, None, 'soon', []]:
-            with self.subTest(value=value):
-                self.assertEqual(3600.0, get_scan_interval_seconds({'scan_interval_seconds': value}))
 
 
 class TestRun(unittest.TestCase):
@@ -32,12 +18,12 @@ class TestRun(unittest.TestCase):
         self.output_dir = os.path.join(self.dir, 'output')
         os.makedirs(self.output_dir)
 
-    def write_config(self, runs, **extra):
+    def write_config(self, sequencing_runs, **extra):
         excluded_runs_list = os.path.join(self.dir, 'excluded.csv')
         with open(excluded_runs_list, 'w'):
             pass
         with open(os.path.join(self.dir, 'config.json'), 'w') as f:
-            json.dump({'runs': runs, 'output_dir': self.output_dir, 'excluded_runs_list': excluded_runs_list, **extra}, f)
+            json.dump({'sequencing_runs': sequencing_runs, 'analysis_by_run_dir': '/analysis', 'output_dir': self.output_dir, 'excluded_runs_list': excluded_runs_list, **extra}, f)
 
     def start(self, *args):
         process = subprocess.Popen(
@@ -82,7 +68,7 @@ class TestRun(unittest.TestCase):
         self.assertEqual('bad', entries[2]['message']['sequencing_run_id'])
         self.assertIn('ValueError: bad', entries[2]['exception'])
 
-    def test_run_excluded_during_scan(self):
+    def test_sequencing_run_excluded_during_scan(self):
         self.write_config(['excludes-next', 'next', 'other'])
         self.run_once()
         self.assertEqual(['after.json', 'before.json', 'excludes-next.json', 'other.json'], self.outputs())
@@ -118,10 +104,10 @@ class TestRun(unittest.TestCase):
         self.assertEqual(0, process.wait(timeout=30))
         self.assertEqual(['shutdown_requested', 'shutdown_complete'], events[-2:])
 
-    def test_shutdown_finishes_the_current_run(self):
+    def test_shutdown_finishes_the_current_sequencing_run(self):
         self.write_config(['slow', 'never'])
         process = self.start()
-        # after_collect still runs, but the next run isn't started.
+        # after_collect still runs, but the next sequencing run isn't started.
         events = self.signal_after(process, 'slow_run_started', signal.SIGTERM)
         self.assertEqual(0, process.wait(timeout=30))
         self.assertEqual(['shutdown_requested', 'scan_interrupted', 'shutdown_complete'], events[-3:])

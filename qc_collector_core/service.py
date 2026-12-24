@@ -1,7 +1,6 @@
 import argparse
 import datetime
 import logging
-import math
 import os
 import signal
 import threading
@@ -9,17 +8,11 @@ import threading
 from typing import Callable, Iterable, Optional
 
 from qc_collector_core.jsonl_logging import configure_logging
-
-DEFAULT_SCAN_INTERVAL_SECONDS = 3600.0
-MAX_SCAN_INTERVAL_SECONDS = 365 * 24 * 3600.0
+from qc_collector_core.model import Config, SequencingRun
 
 LOG_LEVELS = ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
 
 log = logging.getLogger(__name__)
-
-Config = dict[str, object]
-# Must have a 'path' key. May have any others that the tool needs.
-AnalysisDir = dict[str, object]
 
 
 def _non_negative_int(value: str) -> int:
@@ -49,8 +42,8 @@ def install_signal_handlers() -> threading.Event:
     """
     Request a graceful shutdown on SIGINT (Ctrl-C) or SIGTERM.
 
-    The first signal sets the returned event, which is checked between runs and
-    while waiting for the next scan. The default handlers are then restored, so a
+    The first signal sets the returned event, which is checked between
+    sequencing runs and while waiting for the next scan. The default handlers are then restored, so a
     second signal stops the process immediately.
 
     :return: Event that is set when a shutdown has been requested.
@@ -70,35 +63,6 @@ def install_signal_handlers() -> threading.Event:
     return stop
 
 
-def get_scan_interval_seconds(config: Config) -> float:
-    """
-    Get `scan_interval_seconds` from the config, falling back to the default if it's
-    missing or invalid (not a number, not positive, or too long to wait for).
-
-    :param config: Application config.
-    :type config: dict[str, object]
-    :return: Number of seconds to wait between scans.
-    :rtype: float
-    """
-    configured_interval = config.get('scan_interval_seconds', DEFAULT_SCAN_INTERVAL_SECONDS)
-    try:
-        scan_interval_seconds = float(configured_interval)
-    except (TypeError, ValueError, OverflowError):
-        scan_interval_seconds = math.nan
-
-    # Comparisons with NaN are always false.
-    if 0 < scan_interval_seconds <= MAX_SCAN_INTERVAL_SECONDS:
-        return scan_interval_seconds
-
-    log.warning({
-        "event_type": "invalid_scan_interval",
-        "scan_interval_seconds": str(configured_interval),
-        "default_scan_interval_seconds": DEFAULT_SCAN_INTERVAL_SECONDS,
-    })
-
-    return DEFAULT_SCAN_INTERVAL_SECONDS
-
-
 class Collector:
     """
     The scan loop, and the tool-specific functions that it calls. Use `run`, which
@@ -112,7 +76,7 @@ class Collector:
         self.before_collect = before_collect
         self.after_collect = after_collect
         self.stop = threading.Event()
-        self.config: Config = {}
+        self.config: Optional[Config] = None
 
     def reload_config(self) -> None:
         """
@@ -126,56 +90,56 @@ class Collector:
         else:
             log.debug({"event_type": "config_loaded", "config_file": os.path.abspath(self.config_path)})
 
-    def collect_run(self, analysis_dir: AnalysisDir) -> None:
+    def collect_sequencing_run(self, sequencing_run: SequencingRun) -> None:
         """
-        Collect outputs for one analysis dir. A failure is logged, so that it
-        doesn't stop the other runs from being collected.
+        Collect outputs for one sequencing run. A failure is logged, so that it
+        doesn't stop the others from being collected.
         """
-        run_id = os.path.basename(analysis_dir['path'])
+        sequencing_run_id = sequencing_run.sequencing_run_id
 
-        # The run may have been excluded since the scan started.
+        # It may have been excluded since the scan started.
         self.reload_config()
-        if run_id in self.config.get('excluded_runs', ()):
-            log.info({"event_type": "run_excluded_during_scan", "sequencing_run_id": run_id})
+        if sequencing_run_id in self.config.excluded_sequencing_runs:
+            log.info({"event_type": "sequencing_run_excluded_during_scan", "sequencing_run_id": sequencing_run_id})
             return
 
         try:
-            self.collect_outputs(self.config, analysis_dir)
+            self.collect_outputs(self.config, sequencing_run)
         except Exception:
             log.exception({
                 "event_type": "collect_outputs_failed",
-                "sequencing_run_id": run_id,
-                "analysis_dir_path": analysis_dir['path'],
+                "sequencing_run_id": sequencing_run_id,
+                "analysis_directory_path": sequencing_run.analysis_directory,
             })
 
     def run_scan(self) -> None:
         """
-        Run one complete scan. Any failure outside of collecting a single run
-        propagates to the caller, and ends the scan.
+        Run one complete scan. Any failure outside of collecting a single
+        sequencing run propagates to the caller, and ends the scan.
         """
         scan_start_timestamp = datetime.datetime.now()
         log.info({"event_type": "scan_start"})
 
-        analysis_dirs = [analysis_dir for analysis_dir in self.scan(self.config) if analysis_dir is not None]
+        sequencing_runs = [sequencing_run for sequencing_run in self.scan(self.config) if sequencing_run is not None]
 
         if self.before_collect is not None:
-            self.before_collect(self.config, analysis_dirs)
+            self.before_collect(self.config, sequencing_runs)
 
         interrupted = False
-        for analysis_dir in analysis_dirs:
+        for sequencing_run in sequencing_runs:
             if self.stop.is_set():
                 interrupted = True
                 break
-            self.collect_run(analysis_dir)
+            self.collect_sequencing_run(sequencing_run)
 
         if self.after_collect is not None:
-            self.after_collect(self.config, analysis_dirs)
+            self.after_collect(self.config, sequencing_runs)
 
         if interrupted:
             log.info({"event_type": "scan_interrupted"})
         else:
             scan_duration_seconds = (datetime.datetime.now() - scan_start_timestamp).total_seconds()
-            log.info({"event_type": "scan_complete", "scan_duration_seconds": scan_duration_seconds, "num_runs": len(analysis_dirs)})
+            log.info({"event_type": "scan_complete", "scan_duration_seconds": scan_duration_seconds, "num_sequencing_runs": len(sequencing_runs)})
 
     def run(self, once: bool = False) -> int:
         """
@@ -206,7 +170,7 @@ class Collector:
             if self.stop.is_set():
                 break
 
-            scan_interval_seconds = get_scan_interval_seconds(self.config)
+            scan_interval_seconds = self.config.scan_interval_seconds
             next_scan_timestamp = datetime.datetime.now() + datetime.timedelta(seconds=scan_interval_seconds)
             log.info({"event_type": "waiting_for_next_scan", "timestamp_next_scan": next_scan_timestamp.isoformat()})
 
@@ -224,27 +188,27 @@ def run(
     args: argparse.Namespace,
     *,
     load_config: Callable[[str], Config],
-    scan: Callable[[Config], Iterable[Optional[AnalysisDir]]],
-    collect_outputs: Callable[[Config, AnalysisDir], None],
-    before_collect: Optional[Callable[[Config, list[AnalysisDir]], None]] = None,
-    after_collect: Optional[Callable[[Config, list[AnalysisDir]], None]] = None,
+    scan: Callable[[Config], Iterable[Optional[SequencingRun]]],
+    collect_outputs: Callable[[Config, SequencingRun], None],
+    before_collect: Optional[Callable[[Config, list[SequencingRun]], None]] = None,
+    after_collect: Optional[Callable[[Config, list[SequencingRun]], None]] = None,
 ) -> int:
     """
-    Run a collector: scan for analysis dirs that are ready, and collect the outputs
-    of each one, repeatedly, until a shutdown is requested by SIGINT or SIGTERM.
+    Run a collector: scan for sequencing runs that are ready, and collect the
+    outputs of each one, repeatedly, until a shutdown is requested by SIGINT or SIGTERM.
 
     :param args: Parsed command-line arguments, including the ones added by `add_arguments`.
     :type args: argparse.Namespace
-    :param load_config: Load the config, given the path to the config file. Called again before each scan and each run.
-    :type load_config: Callable[[str], dict[str, object]]
-    :param scan: Find the analysis dirs that are ready to collect, given the config. Each is a dict, with at least a 'path' whose last component is the run ID. Nones are ignored.
-    :type scan: Callable[[dict[str, object]], Iterable[Optional[dict[str, object]]]]
-    :param collect_outputs: Collect the outputs of one analysis dir, given the config and the analysis dir. If it raises an exception, that's logged and the scan carries on.
-    :type collect_outputs: Callable[[dict[str, object], dict[str, object]], None]
-    :param before_collect: Called in each scan before any outputs are collected, with the config and all analysis dirs found. Eg. to create output dirs, or write a list of runs.
-    :type before_collect: Optional[Callable[[dict[str, object], list[dict[str, object]]], None]]
+    :param load_config: Load the config, given the path to the config file. Called again before each scan and each sequencing run.
+    :type load_config: Callable[[str], Config]
+    :param scan: Find the sequencing runs that are ready to collect, given the config. Nones are ignored.
+    :type scan: Callable[[Config], Iterable[Optional[SequencingRun]]]
+    :param collect_outputs: Collect the outputs of one sequencing run, given the config and the sequencing run. If it raises an exception, that's logged and the scan carries on.
+    :type collect_outputs: Callable[[Config, SequencingRun], None]
+    :param before_collect: Called in each scan before any outputs are collected, with the config and all sequencing runs found. Eg. to create output dirs, or write a list of sequencing runs.
+    :type before_collect: Optional[Callable[[Config, list[SequencingRun]], None]]
     :param after_collect: Like `before_collect`, but called after all outputs have been collected, or when a shutdown is requested partway through.
-    :type after_collect: Optional[Callable[[dict[str, object], list[dict[str, object]]], None]]
+    :type after_collect: Optional[Callable[[Config, list[SequencingRun]], None]]
     :return: Exit status.
     :rtype: int
     """
