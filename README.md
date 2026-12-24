@@ -12,7 +12,7 @@ Each collector supplies its own functions for finding sequencing runs that have 
 Add it to the collector's dependencies, pinned to a release tag, so that changes only reach a collector when it's upgraded:
 
 ```
-qc-collector-core @ git+https://github.com/BCCDC-PHL/qc-collector-core@v0.2.1
+qc-collector-core @ git+https://github.com/BCCDC-PHL/qc-collector-core@v0.3.0
 ```
 
 Python 3.12 or later is required.
@@ -53,6 +53,9 @@ if __name__ == '__main__':
 | `collect_outputs(config, sequencing_run)` | Yes | Collects the outputs of one sequencing run |
 | `before_collect(config, sequencing_runs)` | No | Called in each scan before any outputs are collected, eg. to create output directories or write a list of sequencing runs |
 | `after_collect(config, sequencing_runs)` | No | Called in each scan after outputs are collected, including when a shutdown is requested partway through |
+| `output_paths(config, sequencing_run_id)` | For [requests](#requests) | Returns the paths of all files and directories that may have been collected for a sequencing run. Each must be inside `output_dir`, and include the sequencing run ID |
+| `can_collect(config, sequencing_run_id)` | No | Whether a sequencing run's analysis is ready to collect. By default, it is if it has an analysis directory |
+| `after_delete(config)` | No | Called after a sequencing run's data is deleted, eg. to update the list of sequencing runs |
 
 ## Data model
 
@@ -103,6 +106,29 @@ def load_config(path):
 | `--log-file` | Append logs to this file, rotated at midnight (default: log to stderr) |
 | `--log-retention-days` | Number of rotated log files to keep (default: 90). `0` keeps all of them |
 | `--once` | Run a single scan, then exit. The status is 1 if the scan failed |
+| `--recollect`, `--delete` | Make a [request](#requests), then exit |
+
+## Requests
+
+If the collector has an `output_paths` function, there are two ways to change data that's already been collected. Use the same config as the running collector:
+
+```
+my-collector --config config.json --recollect <SEQUENCING_RUN_ID> [<SEQUENCING_RUN_ID> ...]
+my-collector --config config.json --delete <SEQUENCING_RUN_ID> [<SEQUENCING_RUN_ID> ...] --reason "Sample swap"
+```
+
+| Request | What happens |
+|---|---|
+| `--recollect` | The sequencing run's data is deleted, and it's collected again straight away. If its analysis isn't ready to collect, the existing data is kept until it is |
+| `--delete` | The sequencing run's data is deleted, and it isn't collected again. Use `--recollect` to undo this |
+
+`--delete` lists what will be deleted and asks for confirmation, unless you add `--yes`.
+
+The command only writes a file to `<output_dir>/requests/`. The collector does the rest, so it's safe to use while a scan is in progress.
+A collector that's waiting for its next scan starts one within a few seconds. If it isn't running, requests are handled when it's next started.
+In the middle of a scan, `--delete` is handled after the current sequencing run, and `--recollect` at the start of the next scan, which starts right after.
+
+Anyone who can write to `<output_dir>/requests/` can make requests. The files in it include the username and reason, so if your site serves all of `output_dir`, they're visible there.
 
 ## Config
 
