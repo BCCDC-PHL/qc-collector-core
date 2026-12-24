@@ -12,7 +12,7 @@ Each collector supplies its own functions for finding sequencing runs that have 
 Add it to the collector's dependencies, pinned to a release tag, so that changes only reach a collector when it's upgraded:
 
 ```
-qc-collector-core @ git+https://github.com/BCCDC-PHL/qc-collector-core@v0.2.0
+qc-collector-core @ git+https://github.com/BCCDC-PHL/qc-collector-core@v0.2.1
 ```
 
 Python 3.12 or later is required.

@@ -10,6 +10,41 @@ EXAMPLE_COLLECTOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ex
 ROOT_DIR = os.path.dirname(os.path.dirname(EXAMPLE_COLLECTOR))
 
 
+class TestSignalHandlers(unittest.TestCase):
+    def run_script(self, script):
+        script = 'import logging, os, signal, sys, threading\nfrom qc_collector_core.service import install_signal_handlers\n' + script
+        result = subprocess.run(
+            [sys.executable, '-W', 'ignore', '-c', script],
+            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), timeout=30)
+        self.assertEqual(0, result.returncode)
+
+    def test_signal_while_main_thread_is_logging_or_starting_to_wait(self):
+        # It holds these locks at those times.
+        self.run_script("""
+class Handler(logging.Handler):
+    def emit(self, record):
+        logged_by_main_thread.append(threading.current_thread() is threading.main_thread())
+
+logged_by_main_thread = []
+handler = Handler()
+logging.basicConfig(level=logging.INFO, handlers=[handler])
+stop = install_signal_handlers()
+with handler.lock, stop._cond:
+    signal.raise_signal(signal.SIGTERM)
+sys.exit(0 if stop.wait(10) and logged_by_main_thread == [False] else 1)
+""")
+
+    def test_signal_that_does_not_interrupt_waiting(self):
+        # As happens if it arrives just before the main thread starts to wait. Blocking the signal in the
+        # main thread has the same effect, since another thread receives it.
+        self.run_script("""
+stop = install_signal_handlers()
+threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGTERM)).start()
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
+sys.exit(0 if stop.wait(5) else 1)
+""")
+
+
 class TestRun(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
