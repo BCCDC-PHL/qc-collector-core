@@ -1,0 +1,80 @@
+site_name: qc-collector-core
+site_description: Shared code for BCCDC-PHL's QC collector services
+site_url: https://bccdc-phl.github.io/qc-collector-core/
+repo_url: https://github.com/BCCDC-PHL/qc-collector-core
+repo_name: BCCDC-PHL/qc-collector-core
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - content.code.copy
+    - toc.follow
+    - search.suggest
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+plugins:
+  - search
+  # The API pages are generated from the docstrings and type annotations.
+  - mkdocstrings:
+      handlers:
+        python:
+          options:
+            docstring_style: sphinx
+            # It warns about every parameter that has a type in both its docstring and its signature.
+            # pydoclint checks that they match.
+            docstring_options:
+              warnings: false
+            docstring_section_style: list
+            show_root_heading: true
+            show_root_full_path: false
+            show_source: true
+            members_order: source
+            separate_signature: true
+            show_signature_annotations: true
+            signature_crossrefs: true
+            show_overloads: false
+            filters: ["!^_"]
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+validation:
+  links:
+    not_found: warn
+    anchors: warn
+    unrecognized_links: warn
+
+nav:
+  - Home: index.md
+  - Guides:
+      - Writing a collector: writing-a-collector.md
+      - Running a collector: running.md
+      - Reloading and deleting data: requests.md
+  - Reference:
+      - API: api.md
+      - Internals: internals.md

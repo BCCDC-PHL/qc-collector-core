@@ -21,3 +21,16 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install .
       - run: python -m unittest
+
+  # Check that docstrings and type annotations are complete, and match each other
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: pip install '.[lint]'
+      - run: ruff check
+      - run: mypy
+      - run: pydoclint qc_collector_core
