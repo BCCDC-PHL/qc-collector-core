@@ -1,14 +1,15 @@
+"""
+Loading the config file.
+"""
 import json
 import os
 
-from typing import TypeVar
+from typing import overload
 
-from qc_collector_core.model import Config
-
-ConfigType = TypeVar('ConfigType', bound=Config)
+from qc_collector_core.model import Config, ConfigType
 
 
-def load_excluded_sequencing_runs(path: os.PathLike) -> set[str]:
+def load_excluded_sequencing_runs(path: str | os.PathLike[str]) -> set[str]:
     """
     Load a list of excluded sequencing runs.
 
@@ -17,7 +18,7 @@ def load_excluded_sequencing_runs(path: os.PathLike) -> set[str]:
     the first one.
 
     :param path: Path to the list.
-    :type path: os.PathLike
+    :type path: str | os.PathLike[str]
     :return: IDs of excluded sequencing runs.
     :rtype: set[str]
     """
@@ -31,16 +32,24 @@ def load_excluded_sequencing_runs(path: os.PathLike) -> set[str]:
     return excluded_sequencing_runs
 
 
-def load_config(path: os.PathLike, config_class: type[ConfigType] = Config) -> ConfigType:
+@overload
+def load_config(path: str | os.PathLike[str]) -> Config: ...
+
+
+@overload
+def load_config(path: str | os.PathLike[str], config_class: type[ConfigType]) -> ConfigType: ...
+
+
+def load_config(path: str | os.PathLike[str], config_class: type[Config] = Config) -> Config:
     """
     Load a JSON config file, and the list of excluded sequencing runs that it refers to
     under `excluded_runs_list` (if any).
 
     :param path: Path to the config file.
-    :type path: os.PathLike
+    :type path: str | os.PathLike[str]
     :param config_class: `Config`, or a subclass of it with the fields that your collector needs.
     :type config_class: type[Config]
-    :return: Application config.
+    :return: Application config, as an instance of `config_class`.
     :rtype: Config
     :raises ValueError: If the config isn't a valid JSON object, or a value is missing or invalid.
     """

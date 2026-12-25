@@ -10,8 +10,43 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []
 
+[project.optional-dependencies]
+# Checks that docstrings and type annotations are complete
+lint = [
+    "mypy~=2.5",
+    "pydoclint~=0.12",
+    "ruff~=0.17",
+]
+docs = [
+    "mkdocs~=1.6",
+    "mkdocs-material~=9.8",
+    "mkdocstrings[python]~=1.0",
+]
+
 [project.urls]
+Documentation = "https://bccdc-phl.github.io/qc-collector-core/"
 Homepage = "https://github.com/BCCDC-PHL/qc-collector-core"
 
 [tool.setuptools]
 packages = ["qc_collector_core"]
+
+[tool.setuptools.package-data]
+qc_collector_core = ["py.typed"]
+
+[tool.mypy]
+packages = ["qc_collector_core"]
+strict = true
+
+[tool.pydoclint]
+style = "sphinx"
+# Fields of dataclasses are documented as parameters.
+check-class-attributes = false
+
+[tool.ruff.lint]
+# Missing docstrings, missing annotations, and mistakes such as unused imports
+select = ["D1", "ANN", "F"]
+# Parameters of `__init__` are documented in the class docstring.
+ignore = ["D107"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D1", "ANN"]

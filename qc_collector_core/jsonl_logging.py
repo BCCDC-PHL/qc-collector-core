@@ -1,3 +1,6 @@
+"""
+Structured logging, in JSON Lines format.
+"""
 import json
 import logging
 import logging.handlers
@@ -20,6 +23,14 @@ class JsonLinesFormatter(logging.Formatter):
     added to the log entry under a top-level `exception` key.
     """
     def format(self, record: logging.LogRecord) -> str:
+        """
+        Format a log record.
+
+        :param record: The log record.
+        :type record: logging.LogRecord
+        :return: A JSON object, on a single line.
+        :rtype: str
+        """
         if isinstance(record.msg, dict):
             message = record.msg
         else:

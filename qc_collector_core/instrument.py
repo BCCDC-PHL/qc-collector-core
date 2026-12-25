@@ -1,3 +1,6 @@
+"""
+Recognizing and sorting sequencing run IDs.
+"""
 import re
 
 from typing import Mapping, Optional
