@@ -19,7 +19,7 @@ so that changes only reach a collector when it's upgraded:
 
 ```toml
 dependencies = [
-    "qc-collector-core @ git+https://github.com/BCCDC-PHL/qc-collector-core@v0.3.0",
+    "qc-collector-core @ git+https://github.com/BCCDC-PHL/qc-collector-core@v0.3.1",
 ]
 ```
 
